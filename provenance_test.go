@@ -17,4 +17,9 @@ func TestEvidenceProvenanceHashingAndVerification(t *testing.T) {
 	if err := VerifyProvenanceMatch(p1, tampered); err == nil {
 		t.Fatalf("expected provenance mismatch on tampered export input")
 	}
+
+	rawJSON, err := p1.MarshalManifestJSON()
+	if err != nil || len(rawJSON) == 0 {
+		t.Fatalf("expected valid provenance JSON manifest: %v", err)
+	}
 }
