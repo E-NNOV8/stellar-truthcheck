@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 )
 
@@ -37,4 +38,9 @@ func VerifyProvenanceMatch(expected, actual EvidenceProvenance) error {
 		return fmt.Errorf("export input sha256 mismatch: expected %s, got %s", expected.ExportInputSHA256, actual.ExportInputSHA256)
 	}
 	return nil
+}
+
+// MarshalManifestJSON serializes the provenance digest manifest as indented JSON.
+func (p EvidenceProvenance) MarshalManifestJSON() ([]byte, error) {
+	return json.MarshalIndent(p, "", "  ")
 }
