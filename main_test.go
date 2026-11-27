@@ -714,4 +714,13 @@ func TestVerifyTransferBatchAggregation(t *testing.T) {
 	if summary.Total != 2 || summary.Passed != 1 || summary.Failed != 1 {
 		t.Fatalf("unexpected batch summary: %+v", summary)
 	}
+
+	verPath := filepath.Join("docs", "VERIFICATION_SUMMARY.md")
+	vData, err := os.ReadFile(verPath)
+	if err != nil {
+		t.Fatalf("read VERIFICATION_SUMMARY.md: %v", err)
+	}
+	if !strings.Contains(string(vData), "reproduce-mainnet.sh") {
+		t.Fatalf("verification summary missing reproduction script reference")
+	}
 }
