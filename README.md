@@ -41,6 +41,13 @@ Example using the preserved Mainnet failure case:
 
 This example returns **FAIL** and exits `2`: the canonical transaction failed, while the preserved output from the pinned ETL transformer contains nine reported transfer movements. It is source-reproduced evidence, not a retrieved Hubble production row.
 
+### Additional CLI flags & subcommands
+
+- `--format json|markdown|sarif` — emit structured JSON (default), a Markdown verification scorecard, or a SARIF v2.1.0 report for CI code scanning.
+- `--etl-format json|jsonl` — read either a prepared ETL bundle JSON (default) or newline-delimited JSONL movement records (`ParseJSONLMovements`) with SAC event classification (`transfer`, `mint`, `burn`, `clawback`).
+- `--provenance-out <path>` / `--verify-provenance <path>` — write or enforce deterministic SHA-256 evidence provenance manifests before reporting.
+- `truthcheck provenance --ledger-meta <path> --etl-output <path> --ledger-sequence <seq> [--verify <manifest.json>] [--out <manifest.json>]` — standalone evidence digest generator and verifier.
+
 ## Verdicts and exit codes
 
 - **PASS / 0** — supported ETL movement records match the supported committed canonical movement evidence.
