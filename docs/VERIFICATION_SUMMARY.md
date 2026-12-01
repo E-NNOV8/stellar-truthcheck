@@ -5,14 +5,16 @@
 Run the complete canonical-vs-ETL test suite and provenance checks in one command:
 
 ```bash
-./scripts/reproduce-mainnet.sh
+./scripts/verify-all.sh
 ```
+
+*(Or `./scripts/reproduce-mainnet.sh` for the standalone Mainnet ledger `64,558,277` reproduction.)*
 
 ## Implemented Capabilities on `HEAD`
 - Offline `LedgerCloseMeta` XDR parsing (base64, raw XDR, RPC JSON, Galexie zstd).
 - Strict `PASS` (exit 0), `FAIL` (exit 2), and `UNKNOWN` (exit 3) failure semantics.
-- Supported SAC event classification (`transfer`, `mint`, `burn`, `clawback`), memo validation, asset issuer validation, and min-amount/asset-code filtering.
-- Independent JSONL indexer movement adapter (`ParseJSONLMovements`), multi-transaction batch aggregation (`VerifyTransferBatch`), SHA-256 provenance digests (`ComputeEvidenceProvenance`), Markdown scorecards, and OASIS SARIF v2.1.0 CI exports.
+- Canonical `TransactionMeta` v4 SAC event extraction and comparison for `transfer`, `mint`, `burn`, and `clawback` (verified against each asset's deterministic Stellar Asset Contract ID).
+- Independent JSONL indexer movement adapter (`--etl-format jsonl`), multi-transaction batch bundle CLI (`truthcheck batch`), SHA-256 provenance CLI (`truthcheck provenance` / `--verify-provenance`), `--out <file>`, Markdown scorecards, and OASIS SARIF v2.1.0 CI exports.
 
 ## Honest Scope & Limitations
 - Verifies consistency against caller-supplied `LedgerCloseMeta` and ETL movement bundles; does not independently re-execute Stellar Core or authenticate SCP quorum signatures.

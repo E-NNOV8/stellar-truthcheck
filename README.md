@@ -44,9 +44,12 @@ This example returns **FAIL** and exits `2`: the canonical transaction failed, w
 ### Additional CLI flags & subcommands
 
 - `--format json|markdown|sarif` — emit structured JSON (default), a Markdown verification scorecard, or a SARIF v2.1.0 report for CI code scanning.
+- `--out <path>` — write the rendered JSON, Markdown, or SARIF report to disk in addition to stdout.
 - `--etl-format json|jsonl` — read either a prepared ETL bundle JSON (default) or newline-delimited JSONL movement records (`ParseJSONLMovements`) with SAC event classification (`transfer`, `mint`, `burn`, `clawback`).
 - `--provenance-out <path>` / `--verify-provenance <path>` — write or enforce deterministic SHA-256 evidence provenance manifests before reporting.
 - `truthcheck provenance --ledger-meta <path> --etl-output <path> --ledger-sequence <seq> [--verify <manifest.json>] [--out <manifest.json>]` — standalone evidence digest generator and verifier.
+- `truthcheck batch --ledger-meta <path> --etl-output <bundle.json> --network-passphrase <pass> [--out <report.json>]` — verify all records (`target` + `control`) in an ETL bundle against one ledger in a single pass.
+- `./scripts/verify-all.sh` — single-command reviewer script running `go test ./...`, Mainnet control PASS, Mainnet target FAIL (SARIF), provenance roundtrip, and batch audit.
 
 ## Verdicts and exit codes
 
