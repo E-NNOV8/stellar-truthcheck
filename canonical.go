@@ -43,40 +43,113 @@ func committedTransfers(meta xdr.TransactionMeta, opIndex int32, expectedOperati
 			continue
 		}
 		name, isSymbol := topics[0].GetSym()
-		if !isSymbol || string(name) != "transfer" {
+		if !isSymbol {
 			continue
 		}
-		if ev.ContractId == nil || len(topics) != 4 || ev.Body.V0.Data.Type != xdr.ScValTypeScvI128 {
-			return nil, errors.New("unsupported or malformed contract transfer event")
+		evType := string(name)
+		if evType != "transfer" && evType != "mint" && evType != "burn" && evType != "clawback" {
+			continue
 		}
-		fromAddr, okFrom := topics[1].GetAddress()
-		toAddr, okTo := topics[2].GetAddress()
-		assetLabel, okAsset := topics[3].GetStr()
-		if !okFrom || !okTo || !okAsset {
-			return nil, errors.New("contract transfer event has unsupported topic types")
+		if ev.ContractId == nil || ev.Body.V0.Data.Type != xdr.ScValTypeScvI128 {
+			return nil, fmt.Errorf("unsupported or malformed contract %s event", evType)
+		}
+		var from, to string
+		var assetLabel xdr.ScString
+		var okAsset bool
+		switch evType {
+		case "transfer":
+			if len(topics) != 4 {
+				return nil, errors.New("unsupported or malformed contract transfer event")
+			}
+			fromAddr, okFrom := topics[1].GetAddress()
+			toAddr, okTo := topics[2].GetAddress()
+			assetLabel, okAsset = topics[3].GetStr()
+			if !okFrom || !okTo || !okAsset {
+				return nil, errors.New("contract transfer event has unsupported topic types")
+			}
+			var err error
+			from, err = fromAddr.String()
+			if err != nil {
+				return nil, fmt.Errorf("encode transfer source: %w", err)
+			}
+			to, err = toAddr.String()
+			if err != nil {
+				return nil, fmt.Errorf("encode transfer destination: %w", err)
+			}
+		case "mint":
+			// SAC mint topics: [mint, to, asset] (SEP-41 / CAP-0046) or [mint, admin, to, asset]
+			if len(topics) == 3 {
+				toAddr, okTo := topics[1].GetAddress()
+				assetLabel, okAsset = topics[2].GetStr()
+				if !okTo || !okAsset {
+					return nil, errors.New("contract mint event has unsupported topic types")
+				}
+				var err error
+				to, err = toAddr.String()
+				if err != nil {
+					return nil, fmt.Errorf("encode mint destination: %w", err)
+				}
+			} else if len(topics) == 4 {
+				adminAddr, okAdmin := topics[1].GetAddress()
+				toAddr, okTo := topics[2].GetAddress()
+				assetLabel, okAsset = topics[3].GetStr()
+				if !okAdmin || !okTo || !okAsset {
+					return nil, errors.New("contract mint event has unsupported topic types")
+				}
+				var err error
+				from, err = adminAddr.String()
+				if err != nil {
+					return nil, fmt.Errorf("encode mint admin: %w", err)
+				}
+				to, err = toAddr.String()
+				if err != nil {
+					return nil, fmt.Errorf("encode mint destination: %w", err)
+				}
+			} else {
+				return nil, errors.New("unsupported or malformed contract mint event")
+			}
+		case "burn", "clawback":
+			// SAC burn/clawback topics: [burn|clawback, from, asset] or [clawback, admin, from, asset]
+			if len(topics) == 3 {
+				fromAddr, okFrom := topics[1].GetAddress()
+				assetLabel, okAsset = topics[2].GetStr()
+				if !okFrom || !okAsset {
+					return nil, fmt.Errorf("contract %s event has unsupported topic types", evType)
+				}
+				var err error
+				from, err = fromAddr.String()
+				if err != nil {
+					return nil, fmt.Errorf("encode %s source: %w", evType, err)
+				}
+			} else if len(topics) == 4 && evType == "clawback" {
+				fromAddr, okFrom := topics[2].GetAddress()
+				assetLabel, okAsset = topics[3].GetStr()
+				if !okFrom || !okAsset {
+					return nil, errors.New("contract clawback event has unsupported topic types")
+				}
+				var err error
+				from, err = fromAddr.String()
+				if err != nil {
+					return nil, fmt.Errorf("encode clawback source: %w", err)
+				}
+			} else {
+				return nil, fmt.Errorf("unsupported or malformed contract %s event", evType)
+			}
 		}
 		assets, err := xdr.BuildAssets(string(assetLabel))
 		if err != nil || len(assets) != 1 {
-			return nil, errors.New("contract transfer asset label is invalid or ambiguous")
+			return nil, fmt.Errorf("contract %s asset label is invalid or ambiguous", evType)
 		}
 		asset := assets[0]
 		contractID, err := asset.ContractID(passphrase)
 		if err != nil || !strings.EqualFold(hex.EncodeToString(contractID[:]), hex.EncodeToString(ev.ContractId[:])) {
-			return nil, errors.New("contract transfer is not verified as the Stellar Asset Contract for its declared asset")
-		}
-		from, err := fromAddr.String()
-		if err != nil {
-			return nil, fmt.Errorf("encode transfer source: %w", err)
-		}
-		to, err := toAddr.String()
-		if err != nil {
-			return nil, fmt.Errorf("encode transfer destination: %w", err)
+			return nil, fmt.Errorf("contract %s is not verified as the Stellar Asset Contract for its declared asset", evType)
 		}
 		amount, err := canonicalStroops(ev.Body.V0.Data.String())
 		if err != nil {
 			return nil, err
 		}
-		m := ExportMovement{Type: "transfer", From: from, To: to, Amount: formatStroops(amount)}
+		m := ExportMovement{Type: evType, From: from, To: to, Amount: formatStroops(amount)}
 		switch asset.Type {
 		case xdr.AssetTypeAssetTypeNative:
 			m.AssetType = "native"

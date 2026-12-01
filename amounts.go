@@ -73,13 +73,23 @@ func canonicalStroops(raw string) (int64, error) {
 }
 
 func makeMovementKey(m ExportMovement) (movementKey, error) {
-	if m.Type != "transfer" {
+	switch m.Type {
+	case "transfer":
+		if m.From == "" || m.To == "" {
+			return movementKey{}, errors.New("transfer is missing source or destination")
+		}
+	case "mint":
+		if m.To == "" {
+			return movementKey{}, errors.New("mint is missing destination")
+		}
+	case "burn", "clawback":
+		if m.From == "" {
+			return movementKey{}, fmt.Errorf("%s is missing source", m.Type)
+		}
+	default:
 		return movementKey{}, fmt.Errorf("unsupported movement type %q", m.Type)
 	}
-	if m.From == "" || m.To == "" {
-		return movementKey{}, errors.New("transfer is missing source or destination")
-	}
-	k := movementKey{assetType: m.AssetType, assetCode: m.AssetCode, issuer: m.AssetIssuer, from: m.From, to: m.To}
+	k := movementKey{eventType: m.Type, assetType: m.AssetType, assetCode: m.AssetCode, issuer: m.AssetIssuer, from: m.From, to: m.To}
 	if m.AssetType == "native" {
 		if m.AssetCode != "" || m.AssetIssuer != "" {
 			return movementKey{}, errors.New("native transfer unexpectedly has credit-asset identity")

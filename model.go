@@ -42,6 +42,7 @@ type ETLBundle struct {
 }
 
 type movementKey struct {
+	eventType string
 	assetType string
 	assetCode string
 	issuer    string
