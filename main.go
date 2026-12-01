@@ -19,6 +19,9 @@ func run(args []string, stdout io.Writer) int {
 	if len(args) > 0 && args[0] == "provenance" {
 		return runProvenance(args[1:], stdout)
 	}
+	if len(args) > 0 && args[0] == "batch" {
+		return runBatch(args[1:], stdout)
+	}
 	fs := flag.NewFlagSet("truthcheck", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	ledgerPath := fs.String("ledger-meta", "", "path to base64 LedgerCloseMeta XDR")
@@ -34,6 +37,7 @@ func run(args []string, stdout io.Writer) int {
 	etlRevision := fs.String("etl-source-revision", "", "provenance label only; not used for verdict")
 	threshold := fs.Int64("threshold", 0, "optional minimum transfer amount in stroops to include in verified movements")
 	outputFormat := fs.String("format", "json", "output report format: json, markdown, or sarif")
+	outPath := fs.String("out", "", "optional file path to write the rendered verification report")
 	provenanceOut := fs.String("provenance-out", "", "optional file path to write SHA-256 evidence provenance manifest JSON")
 	verifyProvenance := fs.String("verify-provenance", "", "optional path to an expected provenance manifest JSON to verify before reporting")
 	verbose := fs.Bool("verbose", false, "log step-by-step transfer comparison details")
@@ -164,7 +168,129 @@ func run(args []string, stdout io.Writer) int {
 	report.ETLEvidencePath, _ = filepath.Abs(*etlPath)
 	report.ETLEvidenceSHA256 = prov.ExportInputSHA256
 	report.ETLSourceRevision = *etlRevision
-	return writeFormattedReport(stdout, report, formatNorm)
+	return writeFormattedReportTo(stdout, *outPath, report, formatNorm)
+}
+
+type BatchBundleReport struct {
+	LedgerSequence uint32                   `json:"ledger_sequence"`
+	Summary        BatchVerificationSummary `json:"summary"`
+	Reports        []EvidenceReport         `json:"reports"`
+}
+
+func runBatch(args []string, stdout io.Writer) int {
+	fs := flag.NewFlagSet("truthcheck batch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ledgerPath := fs.String("ledger-meta", "", "path to canonical LedgerCloseMeta XDR")
+	ledgerFormat := fs.String("ledger-format", "base64", "ledger encoding: base64, xdr, rpc, or galexie")
+	ledgerSequence := fs.Uint("ledger-sequence", 0, "required ledger sequence for rpc or galexie input")
+	etlPath := fs.String("etl-output", "", "path to ETL bundle JSON containing target and/or control records")
+	passphrase := fs.String("network-passphrase", "", "network identity passphrase")
+	outPath := fs.String("out", "", "optional path to write batch JSON report")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Usage: truthcheck batch --ledger-meta <path> --etl-output <bundle.json> --network-passphrase <pass> [--out <report.json>]")
+		fs.SetOutput(stdout)
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return writeReport(stdout, unknown("invalid batch options: "+err.Error()))
+	}
+	if *ledgerPath == "" || *etlPath == "" || *passphrase == "" {
+		return writeReport(stdout, unknown("batch requires --ledger-meta, --etl-output, and --network-passphrase"))
+	}
+	ledgerRaw, err := os.ReadFile(*ledgerPath)
+	if err != nil {
+		return writeReport(stdout, unknown("read canonical ledger evidence: "+err.Error()))
+	}
+	etlRaw, err := os.ReadFile(*etlPath)
+	if err != nil {
+		return writeReport(stdout, unknown("read ETL evidence: "+err.Error()))
+	}
+	lcm, err := readLedgerInput(*ledgerPath, ledgerRaw, *ledgerFormat, *ledgerSequence, *passphrase)
+	if err != nil {
+		return writeReport(stdout, unknown(err.Error()))
+	}
+	bundle, err := decodeETL(*etlPath, etlRaw)
+	if err != nil {
+		return writeReport(stdout, unknown(err.Error()))
+	}
+	var records []*ETLRecord
+	if bundle.Target != nil {
+		records = append(records, bundle.Target)
+	}
+	if bundle.Control != nil {
+		records = append(records, bundle.Control)
+	}
+	if len(records) == 0 {
+		return writeReport(stdout, unknown("ETL bundle contains no target or control records"))
+	}
+	batchRep := BatchBundleReport{
+		LedgerSequence: uint32(lcm.LedgerSequence()),
+		Summary:        BatchVerificationSummary{Total: len(records)},
+	}
+	for _, rec := range records {
+		rep := verify(lcm, bundle, strings.ToLower(rec.TransactionHash), *passphrase)
+		switch rep.Status {
+		case "PASS":
+			batchRep.Summary.Passed++
+		case "FAIL":
+			batchRep.Summary.Failed++
+		default:
+			batchRep.Summary.Unknown++
+		}
+		batchRep.Reports = append(batchRep.Reports, rep)
+	}
+	encoded, err := json.MarshalIndent(batchRep, "", "  ")
+	if err != nil {
+		return 1
+	}
+	encoded = append(encoded, '\n')
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, encoded, 0o644); err != nil {
+			return writeReport(stdout, unknown("write batch report: "+err.Error()))
+		}
+	}
+	if _, err := stdout.Write(encoded); err != nil {
+		return 1
+	}
+	if batchRep.Summary.Failed > 0 {
+		return 2
+	}
+	if batchRep.Summary.Unknown > 0 {
+		return 3
+	}
+	return 0
+}
+
+func writeFormattedReportTo(w io.Writer, outPath string, report EvidenceReport, format string) int {
+	var rendered []byte
+	switch format {
+	case "markdown":
+		rendered = []byte(report.FormatMarkdownScorecard())
+	case "sarif":
+		sarifBytes, err := report.FormatSARIF()
+		if err != nil {
+			return 1
+		}
+		rendered = append(sarifBytes, '\n')
+	default:
+		jsonBytes, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return 1
+		}
+		rendered = append(jsonBytes, '\n')
+	}
+	if outPath != "" {
+		if err := os.WriteFile(outPath, rendered, 0o644); err != nil {
+			return 1
+		}
+	}
+	if _, err := w.Write(rendered); err != nil {
+		return 1
+	}
+	return statusExitCode(report.Status)
 }
 
 func runProvenance(args []string, stdout io.Writer) int {

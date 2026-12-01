@@ -196,3 +196,53 @@ func TestE2E_CLI_ProvenanceSubcommandAndVerification(t *testing.T) {
 		t.Fatalf("expected provenance mismatch reason, got:\n%s", failOut)
 	}
 }
+
+func TestE2E_CLI_BatchAndReportOutFile(t *testing.T) {
+	bin := buildCLIBinary(t)
+	ledgerMeta := filepath.Join("docs", "evidence", "ledger-64558277-metadata.xdr.base64")
+	etlBundle := filepath.Join("docs", "evidence", "stellar-etl-62e06b1-ledger-64558277-reproduction.json")
+	tmpDir := t.TempDir()
+
+	// 1. Single verification with --out writes markdown scorecard to disk
+	mdOutFile := filepath.Join(tmpDir, "scorecard.md")
+	_, code := runCLIBinary(t, bin,
+		"--ledger-meta", ledgerMeta,
+		"--etl-output", etlBundle,
+		"--network-passphrase", e2eMainnetPassphrase,
+		"--transaction-hash", e2eMainnetPassTx,
+		"--format", "markdown",
+		"--out", mdOutFile,
+	)
+	if code != 0 {
+		t.Fatalf("expected exit 0 for control tx with --out, got %d", code)
+	}
+	mdBytes, err := os.ReadFile(mdOutFile)
+	if err != nil {
+		t.Fatalf("failed to read --out file: %v", err)
+	}
+	if !strings.Contains(string(mdBytes), "**Status**: PASS") {
+		t.Fatalf("unexpected --out markdown content:\n%s", string(mdBytes))
+	}
+
+	// 2. Batch subcommand verifies both target (FAIL) and control (PASS) -> exit 2
+	batchOutFile := filepath.Join(tmpDir, "batch.json")
+	batchOut, batchCode := runCLIBinary(t, bin, "batch",
+		"--ledger-meta", ledgerMeta,
+		"--etl-output", etlBundle,
+		"--network-passphrase", e2eMainnetPassphrase,
+		"--out", batchOutFile,
+	)
+	if batchCode != 2 {
+		t.Fatalf("expected exit 2 for mixed PASS+FAIL Mainnet bundle, got %d\n%s", batchCode, batchOut)
+	}
+	var parsed BatchBundleReport
+	if err := json.Unmarshal([]byte(batchOut), &parsed); err != nil {
+		t.Fatalf("invalid batch JSON: %v", err)
+	}
+	if parsed.Summary.Total != 2 || parsed.Summary.Passed != 1 || parsed.Summary.Failed != 1 {
+		t.Fatalf("unexpected batch summary: %+v", parsed.Summary)
+	}
+	if _, err := os.Stat(batchOutFile); err != nil {
+		t.Fatalf("expected batch --out file to exist: %v", err)
+	}
+}
