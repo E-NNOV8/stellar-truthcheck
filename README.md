@@ -43,13 +43,14 @@ This example returns **FAIL** and exits `2`: the canonical transaction failed, w
 
 ### Additional CLI flags & subcommands
 
-- `--format json|markdown|sarif` — emit structured JSON (default), a Markdown verification scorecard, or a SARIF v2.1.0 report for CI code scanning.
+- `--format json|markdown|sarif` — emit structured JSON (default), a Markdown verification scorecard, or a SARIF v2.1.0 report for SARIF consumers.
+- `--threshold <stroops>` — apply an inclusive display minimum to matching movements on PASS. The full evidence determines the verdict. FAIL and UNKNOWN retain their available movement records.
 - `--out <path>` — write the rendered JSON, Markdown, or SARIF report to disk in addition to stdout.
 - `--etl-format json|jsonl` — read either a prepared ETL bundle JSON (default) or newline-delimited JSONL movement records (`ParseJSONLMovements`) with SAC event classification (`transfer`, `mint`, `burn`, `clawback`).
 - `--provenance-out <path>` / `--verify-provenance <path>` — write or enforce deterministic SHA-256 evidence provenance manifests before reporting.
 - `truthcheck provenance --ledger-meta <path> --etl-output <path> --ledger-sequence <seq> [--verify <manifest.json>] [--out <manifest.json>]` — standalone evidence digest generator and verifier.
 - `truthcheck batch --ledger-meta <path> --etl-output <bundle.json> --network-passphrase <pass> [--out <report.json>]` — verify all records (`target` + `control`) in an ETL bundle against one ledger in a single pass.
-- `./scripts/verify-all.sh` — single-command reviewer script running `go test ./...`, Mainnet control PASS, Mainnet target FAIL (SARIF), provenance roundtrip, and batch audit.
+- `./scripts/verify-all.sh` — single-command reviewer script running Go tests, Mainnet PASS/FAIL/UNKNOWN assertions, report export, a provenance roundtrip, and batch verification. Use `./scripts/reproduce-mainnet.sh` for the shorter flagship check.
 
 ## Verdicts and exit codes
 
@@ -57,7 +58,7 @@ This example returns **FAIL** and exits `2`: the canonical transaction failed, w
 - **FAIL / 2** — a supported exported movement claim conflicts with canonical execution evidence.
 - **UNKNOWN / 3** — required evidence is missing, malformed, ambiguous, or unsupported. UNKNOWN is not success.
 
-The Stage 4 proof bundle also contains a real successful control (`15.1300000 USDC`) and provenance for the AWS and OnFinality metadata inputs. See [reproduction steps and evidence](docs/EVIDENCE.md).
+The flagship proof bundle also contains a real successful control (`15.1300000 USDC`) and provenance for the AWS and OnFinality metadata inputs. See [reproduction steps and evidence](docs/EVIDENCE.md).
 
 ## Trust boundary
 

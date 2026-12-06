@@ -134,15 +134,17 @@ func TestE2E_CLI_JSONLAdapter(t *testing.T) {
 	if err := os.WriteFile(badTypeJSONL, []byte(badLine), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, badCode := runCLIBinary(t, bin,
+	badOut, badCode := runCLIBinary(t, bin,
 		"--ledger-meta", ledgerMeta,
 		"--etl-output", badTypeJSONL,
 		"--etl-format", "jsonl",
+		"--jsonl-tx-index", "299",
+		"--jsonl-op-index", "0",
 		"--network-passphrase", e2eMainnetPassphrase,
 		"--transaction-hash", e2eMainnetPassTx,
 	)
-	if badCode != 3 {
-		t.Fatalf("expected exit 3 for unsupported SAC event type, got %d", badCode)
+	if badCode != 3 || !strings.Contains(badOut, "unsupported SAC event topic") {
+		t.Fatalf("expected unsupported SAC event to yield UNKNOWN, got %d, %s", badCode, badOut)
 	}
 }
 
@@ -195,6 +197,34 @@ func TestE2E_CLI_ProvenanceSubcommandAndVerification(t *testing.T) {
 	if !strings.Contains(failOut, "evidence provenance mismatch") {
 		t.Fatalf("expected provenance mismatch reason, got:\n%s", failOut)
 	}
+	// A byte-for-byte manifest pins the input representation even if JSON still decodes identically.
+	raw, err := os.ReadFile(etlBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	substituted := filepath.Join(tmpDir, "substituted.json")
+	if err := os.WriteFile(substituted, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(tmpDir, "substitution-report.json")
+	out, code = runCLIBinary(t, bin,
+		"--ledger-meta", ledgerMeta, "--etl-output", substituted,
+		"--network-passphrase", e2eMainnetPassphrase, "--transaction-hash", e2eMainnetPassTx,
+		"--verify-provenance", manifestPath, "--out", reportPath)
+	written, err := os.ReadFile(reportPath)
+	if code != 2 || err != nil || string(written) != out || !strings.Contains(out, "export input sha256 mismatch") {
+		t.Fatalf("substitution exit %d, output %s, report error %v", code, out, err)
+	}
+
+	// Output paths that alias evidence must preserve its bytes.
+	out, code = runCLIBinary(t, bin, "batch",
+		"--ledger-meta", ledgerMeta, "--etl-output", substituted,
+		"--network-passphrase", e2eMainnetPassphrase, "--out", substituted)
+	preserved, err := os.ReadFile(substituted)
+	if code != 3 || err != nil || string(preserved) != string(append(raw, '\n')) || !strings.Contains(out, "overlaps") {
+		t.Fatalf("colliding output exit %d, output %s, evidence read error %v", code, out, err)
+	}
+
 }
 
 func TestE2E_CLI_BatchAndReportOutFile(t *testing.T) {
@@ -242,7 +272,23 @@ func TestE2E_CLI_BatchAndReportOutFile(t *testing.T) {
 	if parsed.Summary.Total != 2 || parsed.Summary.Passed != 1 || parsed.Summary.Failed != 1 {
 		t.Fatalf("unexpected batch summary: %+v", parsed.Summary)
 	}
-	if _, err := os.Stat(batchOutFile); err != nil {
-		t.Fatalf("expected batch --out file to exist: %v", err)
+	written, err := os.ReadFile(batchOutFile)
+	if err != nil || string(written) != batchOut {
+		t.Fatalf("batch report file differs from stdout: %v", err)
+	}
+	ledgerRaw, err := os.ReadFile(ledgerMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	etlRaw, err := os.ReadFile(etlBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"FAIL", "PASS"} {
+		rep := parsed.Reports[i]
+		if rep.Status != want || rep.LedgerEvidenceSHA256 != sha256Hex(ledgerRaw) ||
+			rep.ETLEvidenceSHA256 != sha256Hex(etlRaw) || rep.LedgerEvidencePath == "" || rep.ETLEvidencePath == "" {
+			t.Fatalf("batch member lacks the expected verdict or evidence reference: %+v", rep)
+		}
 	}
 }

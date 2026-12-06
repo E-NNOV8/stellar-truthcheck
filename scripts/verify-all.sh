@@ -18,7 +18,10 @@ PROV="$(mktemp -t truthcheck-prov-XXXXXX.json)"
 trap 'rm -f "$BIN" "$PROV"' EXIT
 
 echo "2/5 Building truthcheck binary..."
-go build -buildvcs=false -o "$BIN" .
+go build -trimpath -buildvcs=false -o "$BIN" .
+
+sha256sum -c docs/evidence/SHA256SUMS
+python3 scripts/verify_flagship.py "$BIN"
 
 echo "3/5 Verifying Mainnet passing control transaction (expect exit 0)..."
 "$BIN" \

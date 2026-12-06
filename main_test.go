@@ -244,6 +244,49 @@ func TestCommittedResultMutationCannotPass(t *testing.T) {
 	}
 }
 
+func TestInternallyInconsistentResultSetCannotPass(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		mutate       func(*xdr.LedgerCloseMeta, int)
+	}{
+		{"duplicate unrelated result", "no unused canonical transaction envelope", func(lcm *xdr.LedgerCloseMeta, _ int) {
+			processing := lcm.V2.TxProcessing
+			processing[1].Result.TransactionHash = processing[0].Result.TransactionHash
+		}},
+		{"successful transaction with failed operation", "inconsistent canonical invoke-host-function result", func(lcm *xdr.LedgerCloseMeta, index int) {
+			pair := lcm.V2.TxProcessing[index].Result
+			results, _ := pair.OperationResults()
+			result := results[0].Tr.InvokeHostFunctionResult
+			result.Code = xdr.InvokeHostFunctionResultCodeInvokeHostFunctionTrapped
+			result.Success = nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lcm, bundle := realEvidence(t)
+			tc.mutate(&lcm, int(bundle.Control.TransactionIndex-1))
+			// Recompute both commitments to test internal consistency beyond hash matching.
+			results := make([]xdr.TransactionResultPair, lcm.CountTransactions())
+			for i := range results {
+				results[i] = lcm.TransactionResultPair(i)
+			}
+			history := &lcm.V2.LedgerHeader
+			var err error
+			history.Header.TxSetResultHash, err = xdr.HashXdr(&xdr.TransactionResultSet{Results: results})
+			if err != nil {
+				t.Fatal(err)
+			}
+			history.Hash, err = xdr.HashXdr(&history.Header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := verify(lcm, bundle, controlHash, mainnetPassphrase)
+			if report.Status != "UNKNOWN" || !strings.Contains(report.Reason, tc.reason) {
+				t.Fatalf("inconsistent committed result set was accepted: %+v", report)
+			}
+		})
+	}
+}
+
 func TestMutatedTransactionSetCommitmentIsUnknown(t *testing.T) {
 	lcm, bundle := realEvidence(t)
 	lcm.V2.TxSet.V1TxSet.PreviousLedgerHash[0] ^= 1
@@ -501,25 +544,125 @@ func TestFilterMovementsByMinAmount(t *testing.T) {
 	}
 }
 
-func TestCliThresholdFlag(t *testing.T) {
-	var out bytes.Buffer
-	args := []string{
-		"--ledger-meta", ledgerPath,
-		"--etl-output", etlPath,
-		"--transaction-hash", targetHash,
-		"--network-passphrase", mainnetPassphrase,
-		"--threshold", "20000000000000",
+func TestCLIThresholdPreservesVerdictAndEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, threshold, tx, ledger, status, displayMinimum string
+		exit, canonical, exported, omitted                  int
+	}{
+		{"disabled", "0", controlHash, ledgerPath, "PASS", "", 0, 1, 1, 0},
+		{"inclusive boundary", "151300000", controlHash, ledgerPath, "PASS", "151300000", 0, 1, 1, 0},
+		{"one stroop above", "151300001", controlHash, ledgerPath, "PASS", "151300001", 0, 0, 0, 1},
+		{"decimal with leading zero", "08", controlHash, ledgerPath, "PASS", "8", 0, 1, 1, 0},
+		{"failed transaction retains all claims", "9223372036854775807", targetHash, ledgerPath, "FAIL", "", 2, 0, 9, 0},
+		{"missing ledger stays unknown", "1", controlHash, filepath.Join(t.TempDir(), "absent"), "UNKNOWN", "", 3, 0, 0, 0},
+		{"negative", "-1", controlHash, ledgerPath, "UNKNOWN", "", 3, 0, 0, 0},
+		{"fractional", "0.1", controlHash, ledgerPath, "UNKNOWN", "", 3, 0, 0, 0},
+		{"nondecimal", "0x10", controlHash, ledgerPath, "UNKNOWN", "", 3, 0, 0, 0},
+		{"overflow", "9223372036854775808", controlHash, ledgerPath, "UNKNOWN", "", 3, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := run([]string{"--ledger-meta", tc.ledger, "--etl-output", etlPath,
+				"--transaction-hash", tc.tx, "--network-passphrase", mainnetPassphrase,
+				"--threshold", tc.threshold}, &out)
+			var rep EvidenceReport
+			if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.exit || rep.Status != tc.status || len(rep.CanonicalMovements) != tc.canonical ||
+				len(rep.ExportMovements) != tc.exported || rep.OmittedMovements != tc.omitted ||
+				rep.MinimumMovementStroops != tc.displayMinimum {
+				t.Fatalf("exit %d, report %+v", code, rep)
+			}
+		})
 	}
-	code := run(args, &out)
-	if code != 2 {
-		t.Fatalf("expected exit code 2 (FAIL), got %d", code)
+}
+
+func TestThresholdDoesNotHideFailedTransactionWithExplicitEmptyClaim(t *testing.T) {
+	_, bundle := realEvidence(t)
+	empty := []ExportMovement{}
+	bundle.Target.OperationOutput.Details.AssetBalanceChanges = &empty
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var rep EvidenceReport
-	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
-		t.Fatalf("stdout is not valid JSON: %v", err)
+	path := filepath.Join(t.TempDir(), "empty-claim.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if len(rep.ExportMovements) != 0 {
-		t.Fatalf("expected 0 export movements with huge threshold, got %d", len(rep.ExportMovements))
+	for _, tc := range []struct{ format, evidence string }{
+		{"json", `"transaction_success": false`},
+		{"markdown", "Canonical transaction succeeded: false"},
+		{"sarif", `"transactionSuccess": false`},
+	} {
+		var out bytes.Buffer
+		code := run([]string{"--ledger-meta", ledgerPath, "--etl-output", path,
+			"--transaction-hash", targetHash, "--network-passphrase", mainnetPassphrase,
+			"--threshold", "1", "--format", tc.format}, &out)
+		if code != 0 || !strings.Contains(out.String(), tc.evidence) || !strings.Contains(out.String(), "transaction failed") {
+			t.Fatalf("%s obscured the canonical failure: exit %d, report %s", tc.format, code, &out)
+		}
+	}
+}
+
+func TestMissingOrAmbiguousETLOperationIndexCannotPass(t *testing.T) {
+	raw, err := os.ReadFile(etlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range []string{`"unused_index": 0`, `"operation_index": null`, `"OPERATION_INDEX": 2, "operation_index": 0`} {
+		t.Run(replacement, func(t *testing.T) {
+			mutated := bytes.ReplaceAll(raw, []byte(`"operation_index": 0`), []byte(replacement))
+			if bytes.Equal(raw, mutated) {
+				t.Fatal("operation index was not mutated")
+			}
+			path := filepath.Join(t.TempDir(), "claims.json")
+			if err := os.WriteFile(path, mutated, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			code := run([]string{"--ledger-meta", ledgerPath, "--etl-output", path,
+				"--transaction-hash", controlHash, "--network-passphrase", mainnetPassphrase}, &out)
+			var rep EvidenceReport
+			if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+				t.Fatal(err)
+			}
+			if code != 3 || rep.Status != "UNKNOWN" ||
+				!(strings.Contains(rep.Reason, "operation index") || strings.Contains(rep.Reason, "duplicate JSON object key")) {
+				t.Fatalf("exit %d, report %+v", code, rep)
+			}
+		})
+	}
+}
+
+func TestThresholdRetainsMismatchedAndMalformedSmallClaims(t *testing.T) {
+	_, bundle := realEvidence(t)
+	movements := *bundle.Control.OperationOutput.Details.AssetBalanceChanges
+	for _, tc := range []struct {
+		amount, status string
+		exit           int
+	}{{"0.0000001", "FAIL", 2}, {"0.00000001", "UNKNOWN", 3}} {
+		movements[0].Amount = tc.amount
+		raw, err := json.Marshal(bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "control.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		code := run([]string{"--ledger-meta", ledgerPath, "--etl-output", path,
+			"--transaction-hash", controlHash, "--network-passphrase", mainnetPassphrase,
+			"--threshold", "9223372036854775807"}, &out)
+		var rep EvidenceReport
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if code != tc.exit || rep.Status != tc.status || len(rep.ExportMovements) != 1 ||
+			rep.ExportMovements[0].Amount != tc.amount || len(rep.CanonicalMovements) != 1 {
+			t.Fatalf("exit %d, report %+v", code, rep)
+		}
 	}
 }
 

@@ -144,9 +144,9 @@ PY
 ```
 
 Get the transaction hash and operation index from your export job's transaction
-context. For fee-bump transactions use the **inner** hash stored in the ledger's
-result pair, not the outer envelope hash. Processing index is one-based;
-operation index supplied to Truthcheck is **zero-based**, so first operation is 0.
+context. For fee-bump transactions use the **outer envelope** hash stored in the
+ledger's result pair. The processing index starts at one. The operation index
+supplied to Truthcheck starts at zero.
 If you only have a transaction ID, inspect your pipeline's transaction output or
 SDK ingestion context. Preparation checks the row's IDs against the selected
 canonical result position and operation index; it refuses a different row.

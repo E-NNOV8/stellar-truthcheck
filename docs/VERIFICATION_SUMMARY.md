@@ -8,7 +8,7 @@ Run the complete canonical-vs-ETL test suite and provenance checks in one comman
 ./scripts/verify-all.sh
 ```
 
-*(Or `./scripts/reproduce-mainnet.sh` for the standalone Mainnet ledger `64,558,277` reproduction.)*
+Use `./scripts/reproduce-mainnet.sh` for the shorter Mainnet proof. See [flagship evidence](EVIDENCE.md) for tool versions, input sources, and hosted runs.
 
 ## Implemented Capabilities on `HEAD`
 - Offline `LedgerCloseMeta` XDR parsing (base64, raw XDR, RPC JSON, Galexie zstd).

@@ -244,14 +244,11 @@ func verify(lcm xdr.LedgerCloseMeta, etl ETLBundle, txHash, passphrase string) E
 		key := strings.ToLower(pair.TransactionHash.HexString())
 		env, exists := envelopeByHash[key]
 		if !exists {
-			report.Reason = fmt.Sprintf("no canonical transaction envelope matches result hash at processing index %d", i+1)
+			report.Reason = fmt.Sprintf("result hash at processing index %d has no unused canonical transaction envelope", i+1)
 			return report
 		}
+		delete(envelopeByHash, key)
 		if strings.EqualFold(key, txHash) {
-			if found >= 0 {
-				report.Reason = "canonical transaction hash is ambiguous in ledger"
-				return report
-			}
 			found = i
 			selectedEnvelope = env
 		}
@@ -277,13 +274,34 @@ func verify(lcm xdr.LedgerCloseMeta, etl ETLBundle, txHash, passphrase string) E
 		report.Reason = fmt.Sprintf("transaction index mismatch or missing: canonical %d, ETL %d", report.TransactionIndex, rec.TransactionIndex)
 		return report
 	}
-	if rec.OperationIndex < 0 || int(rec.OperationIndex) >= len(selectedEnvelope.Operations()) {
+	operations := selectedEnvelope.Operations()
+	if rec.OperationIndex < 0 || int(rec.OperationIndex) >= len(operations) {
 		report.Reason = "ETL operation index is outside the canonical transaction"
 		return report
 	}
-	if rec.OperationType != "OperationTypeInvokeHostFunction" || rec.OperationOutput.TypeString != "invoke_host_function" || selectedEnvelope.Operations()[rec.OperationIndex].Body.Type != xdr.OperationTypeInvokeHostFunction {
+	if rec.OperationType != "OperationTypeInvokeHostFunction" || rec.OperationOutput.TypeString != "invoke_host_function" || operations[rec.OperationIndex].Body.Type != xdr.OperationTypeInvokeHostFunction {
 		report.Reason = "unsupported or inconsistent ETL operation identity"
 		return report
+	}
+	if successful {
+		if pair.Result.Result.Code == xdr.TransactionResultCodeTxFeeBumpInnerSuccess {
+			innerResult, ok := pair.Result.Result.GetInnerResultPair()
+			if !ok || innerResult.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
+				report.Reason = "successful fee bump has an inconsistent canonical inner result"
+				return report
+			}
+		}
+		results, ok := pair.OperationResults()
+		if !ok || len(results) != len(operations) {
+			report.Reason = "successful transaction has incomplete canonical operation results"
+			return report
+		}
+		result, isInner := results[rec.OperationIndex].GetTr()
+		invoke, isInvoke := result.GetInvokeHostFunctionResult()
+		if !isInner || !isInvoke || invoke.Code != xdr.InvokeHostFunctionResultCodeInvokeHostFunctionSuccess {
+			report.Reason = "successful transaction has an inconsistent canonical invoke-host-function result"
+			return report
+		}
 	}
 	if rec.TransactionSuccessful == nil || *rec.TransactionSuccessful != successful {
 		report.Reason = "ETL envelope success metadata is missing or conflicts with canonical result"
@@ -301,7 +319,7 @@ func verify(lcm xdr.LedgerCloseMeta, etl ETLBundle, txHash, passphrase string) E
 		return report
 	}
 	meta := lcm.TxApplyProcessing(found)
-	canonical, metaErr := committedTransfers(meta, rec.OperationIndex, len(selectedEnvelope.Operations()), passphrase, successful)
+	canonical, metaErr := committedTransfers(meta, rec.OperationIndex, len(operations), passphrase, successful)
 	if metaErr != nil {
 		report.Reason = "canonical transaction metadata is incomplete or unsupported: " + metaErr.Error()
 		return report

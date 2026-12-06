@@ -35,6 +35,23 @@ type ETLRecord struct {
 	OperationOutput       OperationOutput `json:"stellar_etl_operation_output"`
 }
 
+func (r *ETLRecord) UnmarshalJSON(raw []byte) error {
+	type record ETLRecord
+	input := struct {
+		*record
+		OperationIndex *int32 `json:"operation_index"`
+	}{record: (*record)(r)}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return err
+	}
+	// Operation zero is valid, so an omitted or null index needs its own value.
+	r.OperationIndex = -1
+	if input.OperationIndex != nil {
+		r.OperationIndex = *input.OperationIndex
+	}
+	return nil
+}
+
 type ETLBundle struct {
 	LedgerSequence uint32     `json:"ledger_sequence"`
 	Target         *ETLRecord `json:"target"`
@@ -52,25 +69,27 @@ type movementKey struct {
 }
 
 type EvidenceReport struct {
-	Status               string           `json:"status"`
-	Reason               string           `json:"reason"`
-	NetworkPassphrase    string           `json:"network_passphrase,omitempty"`
-	LedgerSequence       uint32           `json:"ledger_sequence,omitempty"`
-	LedgerHash           string           `json:"ledger_hash,omitempty"`
-	TransactionHash      string           `json:"transaction_hash,omitempty"`
-	TransactionIndex     uint32           `json:"transaction_index,omitempty"`
-	OperationIndex       int32            `json:"operation_index,omitempty"`
-	TransactionSuccess   *bool            `json:"transaction_success,omitempty"`
-	TransactionResult    string           `json:"transaction_result,omitempty"`
-	FeeChargedStroops    string           `json:"fee_charged_stroops,omitempty"`
-	CanonicalMovements   []ExportMovement `json:"canonical_committed_transfers,omitempty"`
-	ExportMovements      []ExportMovement `json:"etl_asset_balance_changes,omitempty"`
-	LedgerEvidencePath   string           `json:"ledger_evidence_path,omitempty"`
-	LedgerEvidenceSHA256 string           `json:"ledger_evidence_sha256,omitempty"`
-	ETLEvidencePath      string           `json:"etl_evidence_path,omitempty"`
-	ETLEvidenceSHA256    string           `json:"etl_evidence_sha256,omitempty"`
-	ETLSourceRevision    string           `json:"etl_source_revision,omitempty"`
-	SDK                  string           `json:"sdk,omitempty"`
+	Status                 string           `json:"status"`
+	Reason                 string           `json:"reason"`
+	NetworkPassphrase      string           `json:"network_passphrase,omitempty"`
+	LedgerSequence         uint32           `json:"ledger_sequence,omitempty"`
+	LedgerHash             string           `json:"ledger_hash,omitempty"`
+	TransactionHash        string           `json:"transaction_hash,omitempty"`
+	TransactionIndex       uint32           `json:"transaction_index,omitempty"`
+	OperationIndex         int32            `json:"operation_index,omitempty"`
+	TransactionSuccess     *bool            `json:"transaction_success,omitempty"`
+	TransactionResult      string           `json:"transaction_result,omitempty"`
+	FeeChargedStroops      string           `json:"fee_charged_stroops,omitempty"`
+	CanonicalMovements     []ExportMovement `json:"canonical_committed_transfers,omitempty"`
+	ExportMovements        []ExportMovement `json:"etl_asset_balance_changes,omitempty"`
+	LedgerEvidencePath     string           `json:"ledger_evidence_path,omitempty"`
+	LedgerEvidenceSHA256   string           `json:"ledger_evidence_sha256,omitempty"`
+	ETLEvidencePath        string           `json:"etl_evidence_path,omitempty"`
+	ETLEvidenceSHA256      string           `json:"etl_evidence_sha256,omitempty"`
+	ETLSourceRevision      string           `json:"etl_source_revision,omitempty"`
+	MinimumMovementStroops string           `json:"minimum_display_movement_stroops,omitempty"`
+	OmittedMovements       int              `json:"omitted_matching_movements,omitempty"`
+	SDK                    string           `json:"sdk,omitempty"`
 }
 
 func unknown(reason string) EvidenceReport { return EvidenceReport{Status: "UNKNOWN", Reason: reason} }
@@ -99,8 +118,15 @@ func (r EvidenceReport) FormatMarkdownScorecard() string {
 		sb.WriteString(fmt.Sprintf("- **Reason**: %s\n", r.Reason))
 	}
 	sb.WriteString(fmt.Sprintf("- **Ledger Sequence**: %d\n", r.LedgerSequence))
+	if r.TransactionSuccess != nil {
+		fmt.Fprintf(&sb, "- Canonical transaction succeeded: %t\n", *r.TransactionSuccess)
+	}
 	sb.WriteString(fmt.Sprintf("- **Canonical Transfers**: %d\n", len(r.CanonicalMovements)))
 	sb.WriteString(fmt.Sprintf("- **ETL Balance Changes**: %d\n", len(r.ExportMovements)))
+	if r.MinimumMovementStroops != "" {
+		fmt.Fprintf(&sb, "- Display minimum: %s stroops per movement (inclusive). Matching movements omitted: %d.\n",
+			r.MinimumMovementStroops, r.OmittedMovements)
+	}
 	return sb.String()
 }
 
@@ -119,8 +145,21 @@ func (r EvidenceReport) FormatSARIF() ([]byte, error) {
 		message = fmt.Sprintf("Stellar TruthCheck %s for ledger %d", r.Status, r.LedgerSequence)
 	}
 
+	properties := map[string]interface{}{
+		"status":                        r.Status,
+		"ledgerSequence":                r.LedgerSequence,
+		"transactionHash":               r.TransactionHash,
+		"ledgerEvidenceSHA256":          r.LedgerEvidenceSHA256,
+		"etlEvidenceSHA256":             r.ETLEvidenceSHA256,
+		"minimumDisplayMovementStroops": r.MinimumMovementStroops,
+		"omittedMatchingMovements":      r.OmittedMovements,
+	}
+	if r.TransactionSuccess != nil {
+		properties["transactionSuccess"] = *r.TransactionSuccess
+	}
+
 	report := map[string]interface{}{
-		"$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+		"$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
 		"version": "2.1.0",
 		"runs": []map[string]interface{}{
 			{
@@ -142,9 +181,10 @@ func (r EvidenceReport) FormatSARIF() ([]byte, error) {
 				},
 				"results": []map[string]interface{}{
 					{
-						"ruleId":  ruleID,
-						"level":   level,
-						"message": map[string]string{"text": message},
+						"ruleId":     ruleID,
+						"level":      level,
+						"message":    map[string]string{"text": message},
+						"properties": properties,
 					},
 				},
 			},

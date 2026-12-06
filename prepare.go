@@ -146,7 +146,7 @@ func prepareBundle(lcm xdr.LedgerCloseMeta, rowRaw []byte, txHash string, opInde
 		}
 	}
 	if rec == nil {
-		return nil, errors.New("transaction hash not found in ledger; check ledger, network, and fee-bump inner hash")
+		return nil, errors.New("transaction hash not found in ledger; check ledger, network, and fee-bump envelope hash")
 	}
 	// Stellar ETL TOIDs: ledger << 32 | processing index << 12 | operation.
 	if lcm.LedgerSequence() > 2147483647 || rec.TransactionIndex > 1048575 || opIndex > 4094 {
@@ -179,7 +179,7 @@ func runPrepare(args []string, stdout io.Writer) int {
 	format := fs.String("ledger-format", "base64", "base64, xdr, rpc, or galexie")
 	sequence := fs.Uint("ledger-sequence", 0, "ledger sequence (required for rpc or galexie)")
 	rowPath := fs.String("operation-output", "", "one original Stellar ETL operation object JSON")
-	hash := fs.String("transaction-hash", "", "canonical transaction hash (fee-bump: inner hash)")
+	hash := fs.String("transaction-hash", "", "canonical transaction hash (fee-bump: outer envelope hash)")
 	op := fs.Int("operation-index", -1, "zero-based operation index; required")
 	passphrase := fs.String("network-passphrase", "", "Stellar network passphrase; required")
 	fs.Usage = func() {

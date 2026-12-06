@@ -2,7 +2,7 @@
 
 ## Classification
 
-**SOURCE-REPRODUCED + INDEPENDENT METADATA-SOURCE CORROBORATION.** The target and control operation records are actual outputs of the original Stellar ETL transformer at commit `62e06b18892c074b624f446c908169412970d75f`, run on authentic Mainnet ledger-close metadata. The exact production Hubble export rows were not obtained. This is not **PRODUCTION-EXPORT VERIFIED**.
+**SOURCE-REPRODUCED + INDEPENDENT METADATA-SOURCE CORROBORATION.** The target and control operation records are actual outputs of the original Stellar ETL transformer at commit `62e06b18892c074b624f446c908169412970d75f`, run on retained Mainnet ledger-close metadata. The exact production Hubble export rows were not obtained. This is not **PRODUCTION-EXPORT VERIFIED**.
 
 The verifier uses the official Stellar Go SDK v0.8.0. The canonical example is Mainnet ledger `64558277`, passphrase `Public Global Stellar Network ; September 2015`, protocol 28, ledger hash `b276434d7e1654f2b32a09d43891c76122f6865b136ab98a030bc36ccf50e49b`.
 
@@ -22,17 +22,36 @@ The reproducibility script passes a path that it first confirms does not exist. 
 
 ## Reproduce
 
-From the repository root with Go 1.26.10 and Python 3:
+From the root of a clean Git checkout, run this with Bash, Go 1.26.10, Python 3
+(verified with 3.14.6), and `sha256sum` (GNU coreutils 9.7 used locally):
 
 ```sh
-go mod download
-go mod verify
-go build -trimpath -buildvcs=false -o ./dist/truthcheck .
-sha256sum -c docs/evidence/SHA256SUMS
-python3 scripts/verify_flagship.py ./dist/truthcheck
+GOTOOLCHAIN=go1.26.10 ./scripts/reproduce-mainnet.sh
 ```
 
-The script validates process exit codes and structured fields, including the target hash/status/failure reason/nine records, control hash/status and exact committed movement match, and missing-evidence UNKNOWN diagnostic. GitHub Actions runs the same checks. No live service, BigQuery credentials, Hubble access, or cloud account is used by this proof.
+The script prints the verifier revision, verifies pinned Go modules, builds the
+CLI, checks every committed evidence checksum, and asserts the three outcomes
+above. It checks exit codes, transaction identity, movement fields, and the
+SHA-256 of both input files. It also verifies the target and control directly
+from the compressed AWS object and compares their reports with the OnFinality
+base64 runs. Initial Go toolchain and dependency downloads require network
+access. The verifier reads the retained files offline.
+
+The transformer input claims are pinned to
+[Stellar ETL revision `62e06b18892c074b624f446c908169412970d75f`](https://github.com/stellar/stellar-etl/tree/62e06b18892c074b624f446c908169412970d75f).
+The short command replays its retained output. See the [operator workflow](WORKFLOW.md)
+for an example of running that transformer from source on a second ledger.
+
+## Hosted verification and retained files
+
+- The historical [successful Verify run](https://github.com/E-NNOV8/stellar-truthcheck/actions/runs/43093975984)
+  built verifier revision `da8d3dcac474f2157f92ce41ad57554b977f8351`.
+  Its [tracked evidence files](https://github.com/E-NNOV8/stellar-truthcheck/tree/da8d3dcac474f2157f92ce41ad57554b977f8351/docs/evidence)
+  are pinned to that revision.
+- The [December 1 Verify run](https://github.com/E-NNOV8/stellar-truthcheck/actions/runs/46603791119)
+  on `3cfdc40e3816e5ceca65faa1df01e77aa4e30b82` failed at formatting.
+  The subsequent proof steps were skipped. Use the revision printed by the local
+  script when reporting a fresh reproduction.
 
 ## Source provenance and representation hashes
 

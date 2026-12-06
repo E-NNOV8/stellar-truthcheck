@@ -234,5 +234,8 @@ func compareTransfers(successful bool, canonical, exported []ExportMovement) Evi
 	if !sameCounts(a, b) {
 		return EvidenceReport{Status: "FAIL", Reason: "ETL asset_balance_changes differ from committed transfers in canonical operation metadata"}
 	}
+	if !successful {
+		return EvidenceReport{Status: "PASS", Reason: "The transaction failed and the explicit empty ETL movement claim matches its lack of committed movements; transaction fees are separate"}
+	}
 	return EvidenceReport{Status: "PASS", Reason: "ETL transfer records match committed transfers in canonical operation metadata; transaction fees are separate"}
 }

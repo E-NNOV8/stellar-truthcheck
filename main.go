@@ -7,8 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -31,11 +32,11 @@ func run(args []string, stdout io.Writer) int {
 	etlFormat := fs.String("etl-format", "json", "ETL input format: json (bundle) or jsonl (newline-delimited movements)")
 	jsonlTxSuccess := fs.Bool("jsonl-tx-success", true, "claimed transaction success when using --etl-format jsonl")
 	jsonlTxIndex := fs.Uint("jsonl-tx-index", 0, "1-based transaction index in ledger when using --etl-format jsonl")
-	jsonlOpIndex := fs.Int("jsonl-op-index", 0, "0-based operation index in transaction when using --etl-format jsonl")
+	jsonlOpIndex := fs.Int("jsonl-op-index", -1, "0-based operation index in transaction when using --etl-format jsonl")
 	passphrase := fs.String("network-passphrase", "", "network identity used to derive Stellar transaction hashes")
 	txHash := fs.String("transaction-hash", "", "transaction hash to verify")
 	etlRevision := fs.String("etl-source-revision", "", "provenance label only; not used for verdict")
-	threshold := fs.Int64("threshold", 0, "optional minimum transfer amount in stroops to include in verified movements")
+	threshold := fs.String("threshold", "0", "inclusive minimum in integer stroops for displaying matched movements on PASS (0 disables)")
 	outputFormat := fs.String("format", "json", "output report format: json, markdown, or sarif")
 	outPath := fs.String("out", "", "optional file path to write the rendered verification report")
 	provenanceOut := fs.String("provenance-out", "", "optional file path to write SHA-256 evidence provenance manifest JSON")
@@ -43,7 +44,7 @@ func run(args []string, stdout io.Writer) int {
 	verbose := fs.Bool("verbose", false, "log step-by-step transfer comparison details")
 	fs.BoolVar(verbose, "v", false, "shorthand for -verbose")
 	fs.Usage = func() {
-		fmt.Fprintln(stdout, "Usage: truthcheck [options]\n       truthcheck prepare --help\n       truthcheck provenance --help\nOffline supported SAC transfer comparison. See docs/WORKFLOW.md for input sources and preparation.")
+		fmt.Fprintln(stdout, "Usage: truthcheck [options]\n       truthcheck prepare --help\n       truthcheck batch --help\n       truthcheck provenance --help\nOffline supported SAC transfer comparison. See docs/WORKFLOW.md for input sources and preparation.")
 		fs.SetOutput(stdout)
 		fs.PrintDefaults()
 	}
@@ -60,56 +61,68 @@ func run(args []string, stdout io.Writer) int {
 	if formatNorm != "json" && formatNorm != "markdown" && formatNorm != "sarif" {
 		return writeReport(stdout, unknown("unsupported --format "+*outputFormat+" (expected json, markdown, or sarif)"))
 	}
+	if err := checkEvidenceDestinations([]string{*ledgerPath, *etlPath, *verifyProvenance}, *outPath, *provenanceOut); err != nil {
+		return writeFormattedReport(stdout, unknown(err.Error()), formatNorm)
+	}
+	emit := func(report EvidenceReport) int {
+		return writeFormattedReportTo(stdout, *outPath, report, formatNorm)
+	}
+	minStroops, err := strconv.ParseInt(*threshold, 10, 64)
+	if err != nil || minStroops < 0 || strings.Trim(*threshold, "0123456789") != "" {
+		return emit(unknown("--threshold must be a nonnegative decimal integer in stroops within signed 64-bit range"))
+	}
 	if *ledgerPath == "" || *etlPath == "" || *txHash == "" || *passphrase == "" {
-		return writeFormattedReport(stdout, unknown("required evidence or identity input missing; provide --ledger-meta, --etl-output, --network-passphrase, and --transaction-hash"), formatNorm)
+		return emit(unknown("required evidence or identity input missing; provide --ledger-meta, --etl-output, --network-passphrase, and --transaction-hash"))
 	}
 	if len(*txHash) != 64 {
-		return writeFormattedReport(stdout, unknown("transaction hash must be 64 hexadecimal characters"), formatNorm)
+		return emit(unknown("transaction hash must be 64 hexadecimal characters"))
 	}
 	if _, err := hex.DecodeString(*txHash); err != nil {
-		return writeFormattedReport(stdout, unknown("transaction hash is not hexadecimal"), formatNorm)
+		return emit(unknown("transaction hash is not hexadecimal"))
 	}
 	ledgerRaw, err := os.ReadFile(*ledgerPath)
 	if err != nil {
-		return writeFormattedReport(stdout, unknown("read canonical ledger evidence: "+err.Error()), formatNorm)
+		return emit(unknown("read canonical ledger evidence: " + err.Error()))
 	}
 	etlRaw, err := os.ReadFile(*etlPath)
 	if err != nil {
-		return writeFormattedReport(stdout, unknown("read ETL evidence: "+err.Error()), formatNorm)
+		return emit(unknown("read ETL evidence: " + err.Error()))
 	}
 	lcm, err := readLedgerInput(*ledgerPath, ledgerRaw, *ledgerFormat, *ledgerSequence, *passphrase)
 	if err != nil {
-		return writeFormattedReport(stdout, unknown(err.Error()), formatNorm)
+		return emit(unknown(err.Error()))
 	}
 	var bundle ETLBundle
 	switch strings.ToLower(strings.TrimSpace(*etlFormat)) {
 	case "json":
 		bundle, err = decodeETL(*etlPath, etlRaw)
 		if err != nil {
-			return writeFormattedReport(stdout, unknown(err.Error()), formatNorm)
+			return emit(unknown(err.Error()))
 		}
 		if bundle.Target == nil && bundle.Control == nil {
-			return writeFormattedReport(stdout, unknown("ETL bundle has no target or control record; for an original Stellar ETL operation object, use truthcheck prepare --help"), formatNorm)
+			return emit(unknown("ETL bundle has no target or control record; for an original Stellar ETL operation object, use truthcheck prepare --help"))
 		}
 	case "jsonl":
+		if *jsonlTxIndex == 0 || uint64(*jsonlTxIndex) > math.MaxUint32 || *jsonlOpIndex < 0 || *jsonlOpIndex > math.MaxInt32 {
+			return emit(unknown("JSONL requires explicit transaction and operation indexes in range"))
+		}
 		movements, parseErr := ParseJSONLMovements(string(etlRaw))
 		if parseErr != nil {
-			return writeFormattedReport(stdout, unknown("decode JSONL movements: "+parseErr.Error()), formatNorm)
+			return emit(unknown("decode JSONL movements: " + parseErr.Error()))
+		}
+		if len(movements) == 0 {
+			return emit(unknown("JSONL input contains no movement records; use a JSON bundle for an explicit empty claim"))
 		}
 		for i := range movements {
 			if movements[i].Type != "" {
 				normType, typeErr := ClassifySacEventType(movements[i].Type)
 				if typeErr != nil {
-					return writeFormattedReport(stdout, unknown(fmt.Sprintf("jsonl movement %d: %v", i+1, typeErr)), formatNorm)
+					return emit(unknown(fmt.Sprintf("jsonl movement %d: %v", i+1, typeErr)))
 				}
 				movements[i].Type = normType
 			}
 		}
 		txSuccess := *jsonlTxSuccess
-		seq := uint32(lcm.LedgerSequence())
-		if *ledgerSequence > 0 {
-			seq = uint32(*ledgerSequence)
-		}
 		rec := &ETLRecord{
 			TransactionHash:       strings.ToLower(*txHash),
 			TransactionIndex:      uint32(*jsonlTxIndex),
@@ -120,55 +133,51 @@ func run(args []string, stdout io.Writer) int {
 		rec.OperationOutput.TypeString = "invoke_host_function"
 		rec.OperationOutput.Details.AssetBalanceChanges = &movements
 		bundle = ETLBundle{
-			LedgerSequence: seq,
+			LedgerSequence: lcm.LedgerSequence(),
 			Target:         rec,
 		}
 	default:
-		return writeFormattedReport(stdout, unknown("unsupported --etl-format "+*etlFormat+" (expected json or jsonl)"), formatNorm)
+		return emit(unknown("unsupported --etl-format " + *etlFormat + " (expected json or jsonl)"))
 	}
 	prov := ComputeEvidenceProvenance(uint32(lcm.LedgerSequence()), ledgerRaw, etlRaw)
 	if *verifyProvenance != "" {
 		expectedRaw, readErr := os.ReadFile(*verifyProvenance)
 		if readErr != nil {
-			return writeFormattedReport(stdout, unknown("read provenance manifest: "+readErr.Error()), formatNorm)
+			return emit(unknown("read provenance manifest: " + readErr.Error()))
 		}
 		var expected EvidenceProvenance
-		if unmarshalErr := json.Unmarshal(expectedRaw, &expected); unmarshalErr != nil {
-			return writeFormattedReport(stdout, unknown("decode provenance manifest: "+unmarshalErr.Error()), formatNorm)
+		if expected, err = decodeProvenanceManifest(expectedRaw); err != nil {
+			return emit(unknown("decode provenance manifest: " + err.Error()))
 		}
 		if matchErr := VerifyProvenanceMatch(expected, prov); matchErr != nil {
-			return writeFormattedReport(stdout, EvidenceReport{
-				Status:               "FAIL",
-				Reason:               "evidence provenance mismatch: " + matchErr.Error(),
-				LedgerSequence:       prov.LedgerSequence,
-				LedgerEvidenceSHA256: prov.CanonicalSHA256,
-				ETLEvidenceSHA256:    prov.ExportInputSHA256,
-			}, formatNorm)
+			report := EvidenceReport{Status: "FAIL", Reason: "evidence provenance mismatch: " + matchErr.Error(), LedgerSequence: prov.LedgerSequence}
+			attachEvidence(&report, *ledgerPath, *etlPath, prov)
+			return emit(report)
 		}
 	}
 	if *provenanceOut != "" {
 		manifestBytes, mErr := prov.MarshalManifestJSON()
 		if mErr != nil {
-			return writeFormattedReport(stdout, unknown("encode provenance manifest: "+mErr.Error()), formatNorm)
+			return emit(unknown("encode provenance manifest: " + mErr.Error()))
 		}
 		if wErr := os.WriteFile(*provenanceOut, append(manifestBytes, '\n'), 0o644); wErr != nil {
-			return writeFormattedReport(stdout, unknown("write provenance manifest: "+wErr.Error()), formatNorm)
+			return emit(unknown("write provenance manifest: " + wErr.Error()))
 		}
 	}
 	report := verify(lcm, bundle, strings.ToLower(*txHash), *passphrase)
-	if *threshold > 0 {
-		report.CanonicalMovements = FilterMovementsByMinAmount(report.CanonicalMovements, *threshold)
-		report.ExportMovements = FilterMovementsByMinAmount(report.ExportMovements, *threshold)
+	if minStroops > 0 && report.IsPass() {
+		report.MinimumMovementStroops = strconv.FormatInt(minStroops, 10)
+		fullCount := len(report.CanonicalMovements)
+		report.CanonicalMovements = FilterMovementsByMinAmount(report.CanonicalMovements, minStroops)
+		report.ExportMovements = FilterMovementsByMinAmount(report.ExportMovements, minStroops)
+		report.OmittedMovements = fullCount - len(report.CanonicalMovements)
 	}
 	if *verbose {
 		fmt.Fprintf(os.Stderr, "[verbose] Verification complete: status=%s canonical=%d etl=%d\n", report.Status, len(report.CanonicalMovements), len(report.ExportMovements))
 	}
-	report.LedgerEvidencePath, _ = filepath.Abs(*ledgerPath)
-	report.LedgerEvidenceSHA256 = prov.CanonicalSHA256
-	report.ETLEvidencePath, _ = filepath.Abs(*etlPath)
-	report.ETLEvidenceSHA256 = prov.ExportInputSHA256
+	attachEvidence(&report, *ledgerPath, *etlPath, prov)
 	report.ETLSourceRevision = *etlRevision
-	return writeFormattedReportTo(stdout, *outPath, report, formatNorm)
+	return emit(report)
 }
 
 type BatchBundleReport struct {
@@ -196,6 +205,12 @@ func runBatch(args []string, stdout io.Writer) int {
 			return 0
 		}
 		return writeReport(stdout, unknown("invalid batch options: "+err.Error()))
+	}
+	if fs.NArg() != 0 {
+		return writeReport(stdout, unknown("unexpected batch positional arguments; use batch --help"))
+	}
+	if err := checkEvidenceDestinations([]string{*ledgerPath, *etlPath}, *outPath); err != nil {
+		return writeReport(stdout, unknown(err.Error()))
 	}
 	if *ledgerPath == "" || *etlPath == "" || *passphrase == "" {
 		return writeReport(stdout, unknown("batch requires --ledger-meta, --etl-output, and --network-passphrase"))
@@ -230,8 +245,10 @@ func runBatch(args []string, stdout io.Writer) int {
 		LedgerSequence: uint32(lcm.LedgerSequence()),
 		Summary:        BatchVerificationSummary{Total: len(records)},
 	}
+	prov := ComputeEvidenceProvenance(lcm.LedgerSequence(), ledgerRaw, etlRaw)
 	for _, rec := range records {
 		rep := verify(lcm, bundle, strings.ToLower(rec.TransactionHash), *passphrase)
+		attachEvidence(&rep, *ledgerPath, *etlPath, prov)
 		switch rep.Status {
 		case "PASS":
 			batchRep.Summary.Passed++
@@ -284,7 +301,7 @@ func writeFormattedReportTo(w io.Writer, outPath string, report EvidenceReport, 
 	}
 	if outPath != "" {
 		if err := os.WriteFile(outPath, rendered, 0o644); err != nil {
-			return 1
+			return writeFormattedReport(w, unknown("write verification report: "+err.Error()), format)
 		}
 	}
 	if _, err := w.Write(rendered); err != nil {
@@ -312,6 +329,15 @@ func runProvenance(args []string, stdout io.Writer) int {
 		}
 		return writeReport(stdout, unknown("invalid provenance options: "+err.Error()))
 	}
+	if fs.NArg() != 0 {
+		return writeReport(stdout, unknown("unexpected provenance positional arguments; use provenance --help"))
+	}
+	if uint64(*ledgerSequence) > math.MaxUint32 {
+		return writeReport(stdout, unknown("ledger sequence exceeds uint32"))
+	}
+	if err := checkEvidenceDestinations([]string{*ledgerPath, *etlPath, *verifyPath}, *outPath); err != nil {
+		return writeReport(stdout, unknown(err.Error()))
+	}
 	if *ledgerPath == "" || *etlPath == "" || *ledgerSequence == 0 {
 		return writeReport(stdout, unknown("provenance requires --ledger-meta, --etl-output, and --ledger-sequence"))
 	}
@@ -329,8 +355,8 @@ func runProvenance(args []string, stdout io.Writer) int {
 		if err != nil {
 			return writeReport(stdout, unknown("read provenance manifest: "+err.Error()))
 		}
-		var expected EvidenceProvenance
-		if err := json.Unmarshal(expectedRaw, &expected); err != nil {
+		expected, err := decodeProvenanceManifest(expectedRaw)
+		if err != nil {
 			return writeReport(stdout, unknown("decode provenance manifest: "+err.Error()))
 		}
 		if err := VerifyProvenanceMatch(expected, prov); err != nil {

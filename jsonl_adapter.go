@@ -21,6 +21,9 @@ func ParseJSONLMovements(jsonl string) ([]ExportMovement, error) {
 			continue
 		}
 		var m ExportMovement
+		if err := rejectDuplicateJSONKeys([]byte(line)); err != nil {
+			return nil, fmt.Errorf("jsonl line %d: %w", lineNum, err)
+		}
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			return nil, fmt.Errorf("jsonl line %d decode error: %w", lineNum, err)
 		}

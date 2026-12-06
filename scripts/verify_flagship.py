@@ -2,6 +2,7 @@
 """Run and independently assert Truthcheck's preserved real flagship cases."""
 
 import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -18,15 +19,18 @@ TARGET = "575f16436ec1d6eabfc8f66e2dec553e61b53ed85914b50736c842a0d567266b"
 CONTROL = "afbf759fa9317cc7a8e28812c8b5b0245e9d31e55e9e9d8cb6a72e5eb832d57d"
 
 
-def invoke(binary: Path, tx_hash: str, ledger_path: Path = LEDGER):
+def invoke(binary: Path, tx_hash: str, ledger_path: Path = LEDGER, ledger_format: str = "base64"):
     command = [
         str(binary),
         "--ledger-meta", str(ledger_path),
+        "--ledger-format", ledger_format,
         "--etl-output", str(ETL),
         "--network-passphrase", PASSPHRASE,
         "--transaction-hash", tx_hash,
         "--etl-source-revision", ETL_REVISION,
     ]
+    if ledger_format == "galexie":
+        command.extend(["--ledger-sequence", "64558277"])
     completed = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
     try:
         report = json.loads(completed.stdout)
@@ -99,6 +103,24 @@ def main():
     require(movement.get("from") == "GCNOWLX3ICSI5JVM4M443Y2WGOTJROVQLRWOEXGOJ6GM6J4CLNJ4IEQA", "control sender mismatch")
     require(movement.get("to") == "CCDCTXGN7FPCGSPV4PEVNZODDNHUMDQ3SAKFHYW6TCCDK3JXSX4UVS3Y", "control recipient mismatch")
 
+    etl_digest = hashlib.sha256(ETL.read_bytes()).hexdigest()
+    ledger_digest = hashlib.sha256(LEDGER.read_bytes()).hexdigest()
+    aws_object = EVIDENCE / "aws-public-ledger-64558277.xdr.zst"
+    aws_digest = hashlib.sha256(aws_object.read_bytes()).hexdigest()
+    for result, report, txn in ((failed, failed_report, TARGET), (passed, pass_report, CONTROL)):
+        require(report.get("ledger_evidence_sha256") == ledger_digest, "report ledger digest mismatch")
+        require(report.get("etl_evidence_sha256") == etl_digest, "report ETL digest mismatch")
+        require(report.get("etl_source_revision") == ETL_REVISION, "report ETL revision label mismatch")
+        aws_result, aws_report = invoke(binary, txn, aws_object, "galexie")
+        require(aws_result.returncode == result.returncode,
+                f"AWS object exit differs: {aws_result.returncode}; report={aws_report}")
+        require(aws_report.get("ledger_evidence_sha256") == aws_digest, "AWS report digest mismatch")
+        # The ledger file representation is the only expected difference in the report.
+        representation_fields = {"ledger_evidence_sha256", "ledger_evidence_path"}
+        require({k: v for k, v in aws_report.items() if k not in representation_fields}
+                == {k: v for k, v in report.items() if k not in representation_fields},
+                f"AWS and OnFinality verification reports differ for {txn}")
+
     with tempfile.TemporaryDirectory(prefix="truthcheck-missing-") as temp_dir:
         missing = Path(temp_dir) / "missing-ledger.xdr.base64"
         require(not missing.exists(), "UNKNOWN fixture path unexpectedly exists")
@@ -110,6 +132,7 @@ def main():
             f"missing-evidence diagnostic is not actionable: {unknown_reason}")
 
     print("PROVENANCE: AWS XDR, AWS base64, OnFinality XDR, and OnFinality JSON metadataXdr are byte-identical")
+    print("PROVENANCE: compressed AWS object yields the same target and control verdicts and movement records")
     print(f"FAIL exit={failed.returncode}: target {TARGET}; canonical failed; 9 ETL movements; no committed transfers")
     print(f"PASS exit={passed.returncode}: control {CONTROL}; exact 15.1300000 USDC committed/exported movement match")
     print(f"UNKNOWN exit={unknown.returncode}: missing canonical input; explicit read-evidence diagnostic")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -32,10 +33,12 @@ func scanJSONValue(dec *json.Decoder) error {
 			if !ok {
 				return errors.New("JSON object key is not a string")
 			}
-			if _, exists := seen[key]; exists {
+			// encoding/json accepts case-insensitive struct field names.
+			folded := strings.ToLower(strings.ToUpper(key))
+			if _, exists := seen[folded]; exists {
 				return fmt.Errorf("duplicate JSON object key %q", key)
 			}
-			seen[key] = struct{}{}
+			seen[folded] = struct{}{}
 			if err := scanJSONValue(dec); err != nil {
 				return err
 			}
@@ -59,7 +62,11 @@ func scanJSONValue(dec *json.Decoder) error {
 }
 
 func rejectDuplicateJSONKeys(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return errors.New("JSON input is not valid UTF-8")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	if err := scanJSONValue(dec); err != nil {
 		return err
 	}
